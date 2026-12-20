@@ -1,0 +1,30 @@
+:root{--bg:#eef1f4;--fg:#14202b;--mut:#566676;--card:#fff;--line:#c9d3dc;--bar:#2457d6;--hit:#d4380d}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1720;--fg:#e6edf3;--mut:#8b9bab;--card:#18232f;--line:#2b3a49;--bar:#6f9bff;--hit:#ff7a45}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 Georgia,"Times New Roman",serif;padding:env(safe-area-inset-top) 16px 32px}
+main{max-width:560px;margin:0 auto}
+h1{font-size:1.5rem;margin:24px 0 4px;letter-spacing:-.01em}
+.sub{margin:0 0 20px;color:var(--mut)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px;transition:border-color .15s,box-shadow .15s}
+.card.hit{border-color:var(--hit);box-shadow:0 0 0 3px color-mix(in srgb,var(--hit) 25%,transparent)}
+.state{margin:0 0 6px;color:var(--mut);font-size:.95rem}
+.big{font-size:3rem;line-height:1;font-variant-numeric:tabular-nums;margin:0 0 12px}
+.cmd{font-size:1.6rem;margin:6px 0 10px}
+.meter{position:relative;height:18px;border-radius:9px;background:var(--bg);border:1px solid var(--line);overflow:hidden}
+.meter.slim{flex:1;height:8px}
+.fill{height:100%;width:0;background:var(--bar)}
+.fill.on{background:var(--hit)}
+.thr{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--fg)}
+.row{display:flex;gap:12px;align-items:center;margin-top:14px;flex-wrap:wrap}
+button{font:inherit;padding:12px 20px;border-radius:8px;border:1px solid var(--fg);background:var(--fg);color:var(--bg);cursor:pointer}
+button.alt{background:transparent;color:var(--fg)}
+button:disabled{opacity:.5}
+button:focus-visible,input:focus-visible{outline:3px solid var(--bar);outline-offset:2px}
+label,small,.mut{color:var(--mut);font-size:.9rem}
+input[type=range]{flex:1;min-width:140px}
+.brow{display:flex;align-items:center;gap:8px;font-size:.85rem;margin:3px 0}
+.brow span:first-child{width:110px;color:var(--mut)}
+.brow .meter{flex:1;height:10px}
+#log{margin:8px 0 0;padding:0;list-style:none;font-size:.95rem}
+#log li{padding:4px 0;border-top:1px solid var(--line)}
+pre{margin:8px 0 0;white-space:pre-wrap;font:.85rem/1.4 ui-monospace,Menlo,monospace}

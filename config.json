@@ -1,0 +1,35 @@
+{
+ "labels": [
+  "batti_baar",
+  "batti_ajahin",
+  "pankho_hula",
+  "pankho_band",
+  "dar_khul",
+  "dar_band"
+ ],
+ "sample_rate": 16000,
+ "clip_samples": 32000,
+ "frames": 197,
+ "input_name": "mel",
+ "input_shape": [
+  1,
+  1,
+  40,
+  197
+ ],
+ "features": {
+  "n_fft": 512,
+  "win_length": 400,
+  "hop_length": 160,
+  "n_mels": 40,
+  "f_min": 20.0,
+  "f_max": 7600.0,
+  "power": 2.0,
+  "center": false,
+  "window": "hann_periodic_win400_zero_padded_to_512",
+  "mel_scale": "htk",
+  "log": "ln(mel + 1e-6)",
+  "normalize": "per clip: subtract mean, divide by population std + 1e-5, over the whole mel x frames matrix"
+ },
+ "audio_prep": "peak-normalize to 0.9, then take a 1.5 s window centered on the detected speech (RMS VAD), zero-pad if short"
+}
