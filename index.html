@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wake-word detector</title>
+<style>
+:root{--bg:#eef1f4;--fg:#14202b;--mut:#566676;--card:#fff;--line:#c9d3dc;--ok:#0a8f5b;--bar:#2457d6;--hit:#d4380d}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1720;--fg:#e6edf3;--mut:#8b9bab;--card:#18232f;--line:#2b3a49;--ok:#3ddc97;--bar:#6f9bff;--hit:#ff7a45}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 Georgia,"Times New Roman",serif;padding:env(safe-area-inset-top) 16px 32px}
+main{max-width:560px;margin:0 auto}
+h1{font-size:1.5rem;margin:24px 0 4px;letter-spacing:-.01em}
+p.sub{margin:0 0 20px;color:var(--mut)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-bottom:14px;transition:border-color .15s,box-shadow .15s}
+.card.hit{border-color:var(--hit);box-shadow:0 0 0 3px color-mix(in srgb,var(--hit) 25%,transparent)}
+.big{font-size:3.2rem;line-height:1;font-variant-numeric:tabular-nums;margin:0 0 12px}
+.meter{position:relative;height:18px;border-radius:9px;background:var(--bg);border:1px solid var(--line);overflow:hidden}
+.fill{height:100%;width:0;background:var(--bar)}
+.fill.on{background:var(--hit)}
+.thr{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--fg)}
+.row{display:flex;gap:12px;align-items:center;margin-top:14px;flex-wrap:wrap}
+button{font:inherit;padding:12px 20px;border-radius:8px;border:1px solid var(--fg);background:var(--fg);color:var(--bg);cursor:pointer}
+button.alt{background:transparent;color:var(--fg)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--bar);outline-offset:2px}
+label{color:var(--mut);font-size:.9rem}
+input[type=range]{flex:1;min-width:140px}
+small,.mut{color:var(--mut);font-size:.9rem}
+#log{margin:8px 0 0;padding:0;list-style:none;font-size:.95rem}
+#log li{padding:4px 0;border-top:1px solid var(--line)}
+pre{margin:8px 0 0;white-space:pre-wrap;font:.85rem/1.4 ui-monospace,Menlo,monospace}
+</style>
+</head>
+<body>
+<main>
+<h1>Wake-word detector</h1>
+<p class="sub">Runs entirely in your browser. Audio never leaves this device.</p>
+
+<div class="card" id="card">
+  <p class="big" id="pct">0%</p>
+  <div class="meter"><div class="fill" id="fill"></div><div class="thr" id="thr"></div></div>
+  <div class="row"><button id="go" disabled>Loading model…</button><span class="mut" id="status"></span></div>
+  <div class="row">
+    <label for="th">Trigger threshold <b id="thv">0.90</b></label>
+    <input type="range" id="th" min="0.5" max="0.99" step="0.01" value="0.90">
+  </div>
+  <div class="row"><small>Mic level</small><div class="meter" style="flex:1;height:8px"><div class="fill" id="lvl"></div></div></div>
+</div>
+
+<div class="card">
+  <b>Detections</b> <span class="mut" id="count">0</span>
+  <ul id="log"></ul>
+</div>
+
+<div class="card">
+  <b>Self-test</b>
+  <p class="mut" style="margin:4px 0 0">Checks that the JavaScript spectrogram and model match PyTorch, using <code>fixture.json</code>.</p>
+  <div class="row"><button class="alt" id="test">Run self-test</button></div>
+  <pre id="out"></pre>
+</div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.1/dist/ort.min.js"></script>
+<script>
+// ---- settings: must equal the training settings ----
+const SR = 16000, N = 24000, NFFT = 400, HOP = 160, NB = 40, NF = 201, FR = 151;
+const NEED = 2, COOLDOWN_MS = 1500, MIN_RMS = 0.003, TICK_MS = 200;
+const $ = id => document.getElementById(id);
+
+// ---- log-mel, matching torchaudio MelSpectrogram + AmplitudeToDB ----
+const win = new Float32Array(NFFT).map((_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / NFFT)); // periodic Hann
+const cosT = new Float32Array(NF * NFFT), sinT = new Float32Array(NF * NFFT);
+for (let k = 0; k < NF; k++) for (let n = 0; n < NFFT; n++) {
+  const a = 2 * Math.PI * k * n / NFFT; cosT[k * NFFT + n] = Math.cos(a); sinT[k * NFFT + n] = Math.sin(a);
+}
+const hz2mel = f => 2595 * Math.log10(1 + f / 700), mel2hz = m => 700 * (10 ** (m / 2595) - 1);
+const fb = new Float32Array(NB * NF);           // HTK mel, no norm, 0..8000 Hz
+{
+  const fp = Array.from({length: NB + 2}, (_, i) => mel2hz(hz2mel(SR / 2) * i / (NB + 1)));
+  for (let m = 0; m < NB; m++) for (let k = 0; k < NF; k++) {
+    const f = k * (SR / 2) / (NF - 1);
+    const down = (f - fp[m]) / (fp[m + 1] - fp[m]), up = (fp[m + 2] - f) / (fp[m + 2] - fp[m + 1]);
+    fb[m * NF + k] = Math.max(0, Math.min(down, up));
+  }
+}
+function features(x) {                           // x: Float32Array(24000) -> Float32Array(40*151)
+  const pad = new Float32Array(N + NFFT);        // reflect padding, as center=True
+  for (let i = 0; i < N + NFFT; i++) {
+    let j = i - NFFT / 2; if (j < 0) j = -j; if (j >= N) j = 2 * (N - 1) - j; pad[i] = x[j];
+  }
+  const out = new Float32Array(NB * FR), fr = new Float32Array(NFFT), p = new Float32Array(NF);
+  for (let t = 0; t < FR; t++) {
+    for (let n = 0; n < NFFT; n++) fr[n] = pad[t * HOP + n] * win[n];
+    for (let k = 0; k < NF; k++) {
+      let re = 0, im = 0, o = k * NFFT;
+      for (let n = 0; n < NFFT; n++) { re += fr[n] * cosT[o + n]; im += fr[n] * sinT[o + n]; }
+      p[k] = re * re + im * im;
+    }
+    for (let m = 0; m < NB; m++) {
+      let s = 0; for (let k = 0; k < NF; k++) s += fb[m * NF + k] * p[k];
+      out[m * FR + t] = 10 * Math.log10(Math.max(s, 1e-10));
+    }
+  }
+  let mean = 0; for (const v of out) mean += v; mean /= out.length;
+  let ss = 0; for (const v of out) ss += (v - mean) ** 2;
+  const sd = Math.sqrt(ss / (out.length - 1));  // unbiased, like torch .std()
+  for (let i = 0; i < out.length; i++) out[i] = (out[i] - mean) / (sd + 1e-6);
+  return out;
+}
+
+// ---- model ----
+let sess = null;
+async function predict(feat) {
+  const r = await sess.run({mel: new ort.Tensor('float32', feat, [1, 1, NB, FR])});
+  return r.prob.data[0];
+}
+ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.17.1/dist/';
+ort.env.wasm.numThreads = 1;
+ort.InferenceSession.create('wakeword.onnx', {executionProviders: ['wasm']}).then(s => {
+  sess = s; $('go').disabled = false; $('go').textContent = 'Start listening';
+}).catch(e => { $('go').textContent = 'Model failed to load'; $('status').textContent = String(e); });
+
+// ---- audio: capture, resample to 16 kHz, rolling 1.5 s buffer ----
+const ring = new Float32Array(N); let filled = 0;
+let pend = new Float32Array(0), pos = 0, ctx, stream, timer, busy = false, hits = 0, cool = 0, count = 0;
+function pushSamples(a) {
+  if (!a.length) return;
+  if (a.length >= N) { ring.set(a.subarray(a.length - N)); } else { ring.copyWithin(0, a.length); ring.set(a, N - a.length); }
+  filled = Math.min(N, filled + a.length);
+}
+function feed(chunk) {                           // box-filter resample from ctx.sampleRate to 16 kHz
+  const r = ctx.sampleRate / SR;
+  const m = new Float32Array(pend.length + chunk.length); m.set(pend); m.set(chunk, pend.length); pend = m;
+  const out = [];
+  while (pos + r <= pend.length) {
+    const a = pos, b = pos + r; let s = 0;
+    for (let i = Math.floor(a); i < b; i++) s += pend[i] * (Math.min(b, i + 1) - Math.max(a, i));
+    out.push(s / r); pos += r;
+  }
+  const drop = Math.floor(pos); pend = pend.slice(drop); pos -= drop;
+  pushSamples(Float32Array.from(out));
+}
+const workletSrc = "class P extends AudioWorkletProcessor{process(i){const c=i[0][0];if(c)this.port.postMessage(c.slice(0));return true}}registerProcessor('cap',P)";
+
+async function start() {
+  stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1}});
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([workletSrc], {type: 'application/javascript'})));
+  const src = ctx.createMediaStreamSource(stream), node = new AudioWorkletNode(ctx, 'cap'), mute = ctx.createGain();
+  mute.gain.value = 0; node.port.onmessage = e => feed(e.data); src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+  filled = 0; hits = 0; pend = new Float32Array(0); pos = 0;
+  timer = setInterval(tick, TICK_MS);
+  $('go').textContent = 'Stop'; $('status').textContent = 'Listening…';
+}
+function stop() {
+  clearInterval(timer); stream && stream.getTracks().forEach(t => t.stop()); ctx && ctx.close(); timer = null;
+  $('go').textContent = 'Start listening'; $('status').textContent = ''; show(0, false);
+}
+function show(p, on) {
+  $('pct').textContent = Math.round(p * 100) + '%'; $('fill').style.width = p * 100 + '%';
+  $('fill').classList.toggle('on', on); $('card').classList.toggle('hit', on);
+}
+async function tick() {
+  if (busy || filled < N) { if (filled < N) $('status').textContent = 'Filling buffer…'; return; }
+  busy = true;
+  try {
+    const x = ring.slice();
+    let e = 0; for (let i = N - 4000; i < N; i++) e += x[i] * x[i];
+    $('lvl').style.width = Math.min(100, Math.sqrt(e / 4000) * 600) + '%';
+    let all = 0; for (let i = 0; i < N; i++) all += x[i] * x[i];
+    if (Math.sqrt(all / N) < MIN_RMS) { hits = 0; show(0, false); $('status').textContent = 'Too quiet — waiting for sound'; return; }
+    const p = await predict(features(x)), thr = +$('th').value;
+    hits = p >= thr ? hits + 1 : 0;
+    const fire = hits >= NEED && performance.now() > cool;
+    show(p, fire || hits > 0); $('status').textContent = 'Listening…';
+    if (fire) {
+      cool = performance.now() + COOLDOWN_MS; count++; $('count').textContent = count;
+      const li = document.createElement('li'); li.textContent = new Date().toLocaleTimeString() + ' — confidence ' + p.toFixed(3);
+      $('log').prepend(li); navigator.vibrate && navigator.vibrate(120);
+    }
+  } finally { busy = false; }
+}
+
+$('go').onclick = () => timer ? stop() : start().catch(e => { $('status').textContent = 'Mic error: ' + e.message; });
+$('th').oninput = () => { $('thv').textContent = (+$('th').value).toFixed(2); $('thr').style.left = $('th').value * 100 + '%'; };
+$('th').oninput();
+
+// ---- self-test against the PyTorch fixture ----
+$('test').onclick = async () => {
+  const out = $('out'); out.textContent = 'Running…';
+  try {
+    const fx = await (await fetch('fixture.json')).json();
+    const t0 = performance.now(), f = features(Float32Array.from(fx.samples)), t1 = performance.now();
+    const p = await predict(f), t2 = performance.now();
+    let d = 0; for (let m = 0; m < NB; m++) d = Math.max(d, Math.abs(f[m * FR] - fx.mel_frame0[m]));
+    out.textContent = 'label: ' + fx.label + '\nPyTorch prob: ' + fx.prob.toFixed(4) + '\nBrowser prob: ' + p.toFixed(4) +
+      '\nfirst-frame max diff: ' + d.toExponential(2) + '\nfeatures: ' + (t1 - t0).toFixed(0) + ' ms, model: ' + (t2 - t1).toFixed(0) + ' ms\n' +
+      (Math.abs(p - fx.prob) < 0.01 && d < 1e-2 ? 'PASS' : 'MISMATCH — fix the mel code before trusting live results');
+  } catch (e) { out.textContent = 'Failed: ' + e.message; }
+};
+</script>
+</body>
+</html>
